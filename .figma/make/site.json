@@ -1,0 +1,10 @@
+{
+  "description": "Manage online orders, table reservations, kitchen workflows, and business reports in one platform for restaurant customers and staff.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
