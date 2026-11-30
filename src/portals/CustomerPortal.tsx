@@ -20,6 +20,7 @@ import {
   checkReservationAvailability,
   prepareOrderOnServer,
   type AvailabilityResponse,
+  type FloorTableStatus,
   type PrepareOrderResponse,
 } from "../services/api";
 import {
@@ -33,6 +34,7 @@ import {
   subscribeCustomerOrders,
   subscribeCustomerReservations,
   subscribePublicOrderTracking,
+  subscribeReservationLocksForDate,
   updateReservationStatusAndReleaseLocks,
 } from "../services/firestoreService";
 import type {
@@ -1954,6 +1956,254 @@ function Tracking({
   );
 }
 
+function FloorTableNode({
+  table,
+  selected,
+  partySize,
+  onSelect,
+}: {
+  table: FloorTableStatus;
+  selected: boolean;
+  partySize: number;
+  onSelect: (id: string) => void;
+}) {
+  const chairsPerSide = Math.max(1, Math.min(4, Math.ceil(table.capacity / 2)));
+  const sizeClass =
+    table.capacity >= 8
+      ? "size-xl"
+      : table.capacity >= 6
+        ? "size-lg"
+        : table.capacity <= 2
+          ? "size-sm"
+          : "size-md";
+  const stateClass = !table.active
+    ? "state-inactive"
+    : table.isBooked
+      ? "state-booked"
+      : table.tooSmall
+        ? "state-small"
+        : selected
+          ? "state-selected"
+          : "state-available";
+
+  const statusText = !table.active
+    ? "Closed"
+    : table.isBooked
+      ? "Booked"
+      : table.tooSmall
+        ? `Max ${table.capacity}`
+        : selected
+          ? "Selected"
+          : `${table.capacity} seats`;
+
+  const tooltip = !table.active
+    ? `${table.tableCode} is currently closed`
+    : table.isBooked
+      ? `${table.tableCode} (${table.zone}) is already booked for this 90-minute slot`
+      : table.tooSmall
+        ? `${table.tableCode} seats up to ${table.capacity} guests (party size: ${partySize})`
+        : `Click to select ${table.tableCode} · ${table.zone} · Up to ${table.capacity} guests`;
+
+  return (
+    <button
+      type="button"
+      disabled={!table.selectable}
+      aria-disabled={!table.selectable}
+      aria-pressed={selected}
+      title={tooltip}
+      onClick={() => {
+        if (table.selectable) onSelect(table.id);
+      }}
+      className={`floor-table-node ${sizeClass} ${stateClass}`}
+    >
+      <span className="chair-row" aria-hidden="true">
+        {Array.from({ length: chairsPerSide }).map((_, idx) => (
+          <i key={idx} className="chair-cap" />
+        ))}
+      </span>
+      <span className="table-surface">
+        <strong className="tabular-nums">{table.tableCode}</strong>
+        <small>{statusText}</small>
+      </span>
+      <span className="chair-row" aria-hidden="true">
+        {Array.from({ length: chairsPerSide }).map((_, idx) => (
+          <i key={idx} className="chair-cap" />
+        ))}
+      </span>
+    </button>
+  );
+}
+
+function RestaurantFloorMap({
+  tables,
+  selectedTableId,
+  partySize,
+  checking,
+  onSelectTable,
+  onRefresh,
+}: {
+  tables: FloorTableStatus[];
+  selectedTableId: string;
+  partySize: number;
+  checking: boolean;
+  onSelectTable: (id: string) => void;
+  onRefresh: () => void;
+}) {
+  const [zoneFilter, setZoneFilter] = useState<string>("All");
+  const knownOrder = ["Window Bay", "Main Dining", "Garden Courtyard"];
+  const allZones = Array.from(new Set(tables.map((t) => t.zone))).sort((a, b) => {
+    const ia = knownOrder.indexOf(a);
+    const ib = knownOrder.indexOf(b);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b);
+  });
+
+  const visibleZones = zoneFilter === "All" ? allZones : allZones.filter((z) => z === zoneFilter);
+  const selectableCount = tables.filter((t) => t.selectable).length;
+  const bookedCount = tables.filter((t) => t.isBooked).length;
+  const selectedTable = tables.find((t) => t.id === selectedTableId) || null;
+
+  return (
+    <div className="floor-map-shell">
+      <div className="floor-map-head">
+        <div>
+          <h3>Select your table from the dining floor</h3>
+          <p className="tabular-nums">
+            {selectableCount} selectable for {partySize}{" "}
+            {partySize === 1 ? "guest" : "guests"} · {bookedCount} booked this slot
+          </p>
+        </div>
+        <button
+          type="button"
+          className="floor-refresh-btn"
+          onClick={onRefresh}
+          disabled={checking}
+        >
+          {checking ? "Updating..." : "Refresh map"}
+        </button>
+      </div>
+
+      <div className="floor-legend" aria-label="Table availability legend">
+        <span>
+          <i className="legend-box available" aria-hidden="true" /> Available
+        </span>
+        <span>
+          <i className="legend-box selected" aria-hidden="true" /> Selected
+        </span>
+        <span>
+          <i className="legend-box booked" aria-hidden="true" /> Booked (unclickable)
+        </span>
+        <span>
+          <i className="legend-box small" aria-hidden="true" /> Too small for {partySize}
+        </span>
+      </div>
+
+      <div className="floor-zone-tabs" role="tablist" aria-label="Filter restaurant areas">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={zoneFilter === "All"}
+          className={zoneFilter === "All" ? "active" : ""}
+          onClick={() => setZoneFilter("All")}
+        >
+          All Areas
+        </button>
+        {allZones.map((zone) => (
+          <button
+            key={zone}
+            type="button"
+            role="tab"
+            aria-selected={zoneFilter === zone}
+            className={zoneFilter === zone ? "active" : ""}
+            onClick={() => setZoneFilter(zone)}
+          >
+            {zone}
+          </button>
+        ))}
+      </div>
+
+      <div className="floor-plan-canvas">
+        <div className="facade-orientation" aria-hidden="true">
+          <span>Street-View Glass Facade · Koregaon Park</span>
+        </div>
+
+        {visibleZones.map((zone) => {
+          const zoneTables = tables.filter((t) => t.zone === zone);
+          const zoneSubtitle =
+            zone === "Window Bay"
+              ? "Natural light & boulevard seating"
+              : zone === "Main Dining"
+                ? "Beside host desk & live tandoor pass"
+                : zone === "Garden Courtyard"
+                  ? "Open-air pergola & family celebration tables"
+                  : "Dining section";
+
+          return (
+            <section
+              key={zone}
+              className={`floor-zone-block zone-${zone.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
+              aria-label={zone}
+            >
+              <header className="floor-zone-header">
+                <b>{zone}</b>
+                <span>{zoneSubtitle}</span>
+              </header>
+
+              {zone === "Main Dining" && (
+                <div className="floor-landmarks" aria-hidden="true">
+                  <span>Host Desk &amp; Entrance</span>
+                  <span>Open Tandoor &amp; Kitchen Pass</span>
+                </div>
+              )}
+
+              <div className="floor-table-grid">
+                {zoneTables.map((t) => (
+                  <FloorTableNode
+                    key={t.id}
+                    table={t}
+                    selected={selectedTableId === t.id && t.selectable}
+                    partySize={partySize}
+                    onSelect={onSelectTable}
+                  />
+                ))}
+              </div>
+            </section>
+          );
+        })}
+
+        <div className="courtyard-orientation" aria-hidden="true">
+          <span>Courtyard Planters &amp; Outdoor Lantern Deck</span>
+        </div>
+      </div>
+
+      <div className={`floor-selection-summary ${selectedTable?.selectable ? "has-selection" : ""}`}>
+        {selectedTable && selectedTable.selectable ? (
+          <>
+            <div>
+              <small>Selected Table</small>
+              <strong>
+                {selectedTable.tableCode} · {selectedTable.zone}
+              </strong>
+            </div>
+            <span className="tabular-nums">Seats up to {selectedTable.capacity} guests</span>
+          </>
+        ) : (
+          <div>
+            <small>No table selected</small>
+            <strong>
+              {selectableCount === 0
+                ? "All suitable tables are booked for this slot — try another time"
+                : "Click any available table on the diagram above"}
+            </strong>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function Reservation({
   session,
   settings,
@@ -1987,7 +2237,10 @@ function Reservation({
     try {
       const res = await checkReservationAvailability({ date: d, timeSlot: s, partySize: p });
       setAvailability(res);
-      setSelectedTableId(res.recommendedTable?.id || "");
+      setSelectedTableId((prev) => {
+        if (prev && res.availableTables.some((t) => t.id === prev)) return prev;
+        return res.recommendedTable?.id || "";
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load table availability.");
     } finally {
@@ -1997,6 +2250,10 @@ function Reservation({
 
   useEffect(() => {
     void loadAvailability(date, timeSlot, partySize);
+    const unsubLocks = subscribeReservationLocksForDate(date, () => {
+      void loadAvailability(date, timeSlot, partySize);
+    });
+    return () => unsubLocks();
   }, [date, timeSlot, partySize]);
 
   const handleConfirm = async (e: React.FormEvent) => {
@@ -2004,7 +2261,7 @@ function Reservation({
     setError("");
     const tableObj = availability?.availableTables.find((t) => t.id === selectedTableId);
     if (!tableObj) {
-      setError("Please select an available table.");
+      setError("Please select an available table from the floor plan.");
       return;
     }
     setSubmitting(true);
@@ -2055,6 +2312,8 @@ function Reservation({
       setError(err instanceof Error ? err.message : "Cancel failed.");
     }
   };
+
+  const selectedTableMeta = availability?.availableTables.find((t) => t.id === selectedTableId);
 
   if (step === 3 && confirmedRes) {
     return (
@@ -2132,15 +2391,15 @@ function Reservation({
           <em>thoughtfully reserved.</em>
         </h1>
         <p>
-          Plan a relaxed meal at {settings.restaurantName}. Reservations are free, with no advance
-          payment.
+          Plan a relaxed meal at {settings.restaurantName}. Pick your date, slot, and exact dining
+          table right from our live restaurant floor plan—free, with no advance payment.
         </p>
         <div className="reservation-points">
           <span>
             <Icon name="clock" /> {settings.reservationDurationMinutes}-minute reservation
           </span>
           <span>
-            <Icon name="check" /> No advance payment required
+            <Icon name="check" /> Visual seat-map table selection across 3 dining areas
           </span>
           <span>
             <Icon name="calendar" /> Modify or cancel up to {settings.reservationModifyCutoffHours}{" "}
@@ -2149,13 +2408,13 @@ function Reservation({
         </div>
       </section>
 
-      <section className="reservation-form">
+      <section className="reservation-form reservation-form-wide">
         <div className="form-progress">
           <span className="active">1</span>
           <i></i>
           <span className={step > 1 ? "active" : ""}>2</span>
           <div>
-            <b>{step === 1 ? "Find an available table" : "Your details"}</b>
+            <b>{step === 1 ? "Choose date, slot & table on floor plan" : "Your details"}</b>
             <small>Step {step} of 2</small>
           </div>
         </div>
@@ -2209,58 +2468,42 @@ function Reservation({
               })}
             </div>
 
-            {availability && (
-              <div style={{ marginTop: 18 }}>
-                <label style={{ fontSize: 12, fontWeight: 600, display: "block", marginBottom: 8 }}>
-                  Suitable available tables ({availability.availableTables.length})
-                </label>
-                {checking ? (
-                  <p style={{ fontSize: 12, color: "var(--muted)" }}>Checking live tables...</p>
-                ) : availability.availableTables.length === 0 ? (
-                  <div className="auth-error-box">
-                    No suitable tables available for {partySize} guests at this slot. Choose another
-                    time.
-                  </div>
-                ) : (
-                  <select
-                    value={selectedTableId}
-                    onChange={(e) => setSelectedTableId(e.target.value)}
-                    style={{
-                      width: "100%",
-                      height: 44,
-                      border: "1px solid var(--line)",
-                      borderRadius: 8,
-                      padding: "0 10px",
-                    }}
-                  >
-                    {availability.availableTables.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.tableCode} · {t.zone} · Up to {t.capacity} guests
-                        {!t.capacityConfigured ? " (Configurable)" : ""}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </div>
+            {availability ? (
+              <RestaurantFloorMap
+                tables={availability.allTables || []}
+                selectedTableId={selectedTableId}
+                partySize={partySize}
+                checking={checking}
+                onSelectTable={(id) => {
+                  setSelectedTableId(id);
+                  setError("");
+                }}
+                onRefresh={() => void loadAvailability(date, timeSlot, partySize)}
+              />
+            ) : (
+              <div className="floor-loading-box">Loading live restaurant floor plan...</div>
             )}
 
             <div className="sample-note">
-              Table capacities across the 20 tables remain configurable by restaurant staff until
-              final floor plan confirmation.
+              Booked tables are locked in real time for 90-minute windows and cannot be clicked.
+              Table capacities across the 20 tables remain configurable by restaurant staff.
             </div>
 
             <Button
               className="full-btn"
-              disabled={checking || !selectedTableId}
+              disabled={checking || !selectedTableMeta}
               onClick={() => setStep(2)}
             >
-              Continue to details <Icon name="arrow" />
+              {selectedTableMeta
+                ? `Continue with ${selectedTableMeta.tableCode} (${selectedTableMeta.zone})`
+                : "Select an available table to continue"}{" "}
+              <Icon name="arrow" />
             </Button>
           </>
         ) : (
           <form onSubmit={(e) => void handleConfirm(e)}>
             <button type="button" className="back-link" onClick={() => setStep(1)}>
-              ← Change date, time or table
+              ← Change date, time or table on floor plan
             </button>
             <div className="selected-slot">
               <Icon name="calendar" />
@@ -2268,10 +2511,10 @@ function Reservation({
                 <small>{date}</small>
                 <b>
                   {RESERVATION_SLOTS.find((s) => s.slot === timeSlot)?.label} · {partySize} guests ·{" "}
-                  {availability?.availableTables.find((t) => t.id === selectedTableId)?.tableCode}
+                  {selectedTableMeta?.tableCode} ({selectedTableMeta?.zone})
                 </b>
               </div>
-              <Badge tone="success">Available</Badge>
+              <Badge tone="success">Selected</Badge>
             </div>
             <div className="field-grid">
               <label>

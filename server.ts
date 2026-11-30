@@ -558,6 +558,32 @@ async function startServer() {
       const requestedSlot =
         typeof timeSlot === "string" && /^\d{2}-\d{2}$/.test(timeSlot) ? timeSlot : "19-30";
 
+      const allTables = [...tables]
+        .sort((a, b) =>
+          String(a.tableCode || a.id).localeCompare(String(b.tableCode || b.id), undefined, {
+            numeric: true,
+          }),
+        )
+        .map((t) => {
+          const id = String(t.id);
+          const capacity = Number(t.capacity || 4);
+          const active = t.active === true;
+          const isBooked = !isTableFreeForSlot(id, requestedSlot);
+          const tooSmall = capacity < size;
+          return {
+            id,
+            tableCode: String(t.tableCode),
+            label: String(t.label),
+            capacity,
+            capacityConfigured: Boolean(t.capacityConfigured),
+            zone: String(t.zone || "Main Dining"),
+            active,
+            isBooked,
+            tooSmall,
+            selectable: active && !isBooked && !tooSmall,
+          };
+        });
+
       const availableTables = activeTables
         .filter((t) => Number(t.capacity || 4) >= size && isTableFreeForSlot(String(t.id), requestedSlot))
         .map((t) => ({
@@ -576,6 +602,7 @@ async function startServer() {
         durationMinutes: 90,
         gracePeriodMinutes: 15,
         availableTables,
+        allTables,
         recommendedTable: availableTables[0] || null,
         slotAvailability,
       });

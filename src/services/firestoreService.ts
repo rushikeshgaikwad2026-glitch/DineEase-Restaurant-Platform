@@ -358,6 +358,20 @@ export function subscribeTables(onData: (tables: RestaurantTable[]) => void): Un
   );
 }
 
+export function subscribeReservationLocksForDate(
+  date: string,
+  onUpdate: () => void,
+): Unsubscribe {
+  const q = query(collection(db, "reservationLocks"), where("date", "==", date));
+  return onSnapshot(
+    q,
+    () => {
+      onUpdate();
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, "reservationLocks"),
+  );
+}
+
 export function subscribeSettings(onData: (settings: RestaurantSettings) => void): Unsubscribe {
   return onSnapshot(
     doc(db, "restaurantSettings", "main"),
