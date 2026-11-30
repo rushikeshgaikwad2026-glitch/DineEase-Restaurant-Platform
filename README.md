@@ -42,6 +42,27 @@ DineEase addresses these challenges through four connected portals:
 
 The platform demonstrates how a restaurant can coordinate its major operational activities through a centralized digital solution.
 
+## 📚 Business Analysis Documentation
+
+This project includes a structured Business Analysis case study covering the complete project lifecycle, from project initiation and requirements elicitation to process analysis, Agile delivery, testing, implementation planning and business intelligence.
+
+**Explore the complete BA documentation:**
+
+➡️ [DineEase – Business Analysis Documentation](docs/README.md)
+
+Key deliverables include:
+- Project Charter, Stakeholder Register and Scope Definition
+- Business Requirements Document (BRD) and Functional Requirements Specification (FRS)
+- AS-IS, TO-BE and Business Process Gap Analysis
+- Use Cases, User Stories and Acceptance Criteria
+- Product Backlog, Sprint Planning and Agile Tracking
+- Test Strategy, Test Cases, Requirements Traceability Matrix and UAT
+- Solution Architecture and Entity Relationship Diagrams
+- KPI Framework, Power BI Dashboard Requirements and Data Specifications
+- Implementation, Deployment and Project Closure Documentation
+
+---
+
 ## 🎯 2. Business Problem
 
 Restaurants managing orders and reservations through disconnected manual processes may experience:
