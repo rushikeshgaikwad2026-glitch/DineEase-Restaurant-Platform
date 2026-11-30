@@ -296,19 +296,25 @@ async function startServer() {
       ]);
 
       const { SAMPLE_MENU_ITEMS, SAMPLE_CUSTOMIZATIONS } = await import("./src/data/seedData.ts");
-      const menuDocs =
-        menuDocsRaw.length > 0
-          ? menuDocsRaw
-          : (SAMPLE_MENU_ITEMS as unknown as Record<string, unknown>[]);
+      const menuMap = new Map<string, Record<string, unknown>>();
+      const isLegacy12Sample =
+        menuDocsRaw.length > 0 &&
+        menuDocsRaw.length <= 12 &&
+        menuDocsRaw.every((d) => d.isSample === true);
+
+      if (menuDocsRaw.length === 0 || isLegacy12Sample) {
+        for (const item of SAMPLE_MENU_ITEMS) {
+          menuMap.set(item.id, item as unknown as Record<string, unknown>);
+        }
+      }
+      for (const doc of menuDocsRaw) {
+        menuMap.set(String(doc.id), doc);
+      }
+
       const customizationDocs =
         customizationDocsRaw.length > 0
           ? customizationDocsRaw
           : (SAMPLE_CUSTOMIZATIONS as unknown as Record<string, unknown>[]);
-
-      const menuMap = new Map<string, Record<string, unknown>>();
-      for (const doc of menuDocs) {
-        menuMap.set(String(doc.id), doc);
-      }
 
       const addonPriceMap = new Map<string, number>();
       for (const cust of customizationDocs) {

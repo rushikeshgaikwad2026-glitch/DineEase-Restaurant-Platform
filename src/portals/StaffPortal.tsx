@@ -21,6 +21,7 @@ import {
   persistVerifiedOrder,
   saveMenuCategory,
   saveMenuItem,
+  seedSampleDatabase,
   staffUpdateOrderStatus,
   subscribeAllOrders,
   subscribeAllReservations,
@@ -183,6 +184,7 @@ export function StaffPortal({
           menuItems={menuItems}
           customizations={customizations.length > 0 ? customizations : SAMPLE_CUSTOMIZATIONS}
           canEditDetails={session.role === "Administrator" || session.role === "Restaurant Manager"}
+          session={session}
         />
       )}
       {page === "customers" && (
@@ -1466,16 +1468,19 @@ function MenuManagement({
   menuItems,
   customizations,
   canEditDetails,
+  session,
 }: {
   categories: MenuCategory[];
   menuItems: MenuItem[];
   customizations: CustomizationGroup[];
   canEditDetails: boolean;
+  session: AuthSession;
 }) {
   const [selectedCat, setSelectedCat] = useState("All");
   const [search, setSearch] = useState("");
   const [editingItem, setEditingItem] = useState<MenuItem | "new" | null>(null);
   const [catModalOpen, setCatModalOpen] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState("");
 
   const filtered = menuItems.filter(
@@ -1494,6 +1499,22 @@ function MenuManagement({
     }
   };
 
+  const handleSyncStarterMenu = async () => {
+    setSyncing(true);
+    setError("");
+    try {
+      await seedSampleDatabase({
+        uid: session.uid,
+        name: session.displayName,
+        role: session.role,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to sync starter menu.");
+    } finally {
+      setSyncing(false);
+    }
+  };
+
   return (
     <main className="ops-content">
       <div className="toolbar">
@@ -1505,9 +1526,16 @@ function MenuManagement({
           </p>
         </div>
         {canEditDetails && (
-          <Button onClick={() => setEditingItem("new")}>
-            <Icon name="plus" /> Add menu item
-          </Button>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+            {menuItems.length < 34 && (
+              <Button variant="outline" disabled={syncing} onClick={() => void handleSyncStarterMenu()}>
+                {syncing ? "Syncing 34 dishes..." : "Sync 34-item menu"}
+              </Button>
+            )}
+            <Button onClick={() => setEditingItem("new")}>
+              <Icon name="plus" /> Add menu item
+            </Button>
+          </div>
         )}
       </div>
       {error && (
@@ -1741,10 +1769,39 @@ function MenuItemModal({
                 onChange={(e) => setDescription(e.target.value)}
               />
             </label>
-            <label className="full">
-              Upload dish image (auto-compressed for Firestore)
+            <div className="full">
+              <span style={{ display: "block", marginBottom: 6 }}>
+                Dish photography preset (or upload a custom photo)
+              </span>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
+                {[
+                  ["Indian Curries", "/assets/dish_indian_makhani.jpg"],
+                  ["Indo-Chinese", "/assets/dish_chinese_wok.jpg"],
+                  ["Continental", "/assets/dish_continental_bistro.jpg"],
+                  ["Tandoor & Starters", "/assets/dish_tandoor_platter.jpg"],
+                  ["Breads", "/assets/dish_naan_breads.jpg"],
+                  ["Desserts & Coolers", "/assets/dish_sweets_coolers.jpg"],
+                ].map(([label, url]) => (
+                  <button
+                    key={url}
+                    type="button"
+                    onClick={() => setImageUrl(url)}
+                    style={{
+                      border: imageUrl === url ? "1.5px solid var(--green)" : "1px solid var(--line)",
+                      background: imageUrl === url ? "#e9f3ee" : "#fff",
+                      color: imageUrl === url ? "var(--green)" : "var(--ink)",
+                      borderRadius: 7,
+                      padding: "5px 10px",
+                      fontSize: 11,
+                      fontWeight: 600,
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
               <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => void handleImageFile(e)} />
-            </label>
+            </div>
           </div>
 
           <div style={{ display: "flex", gap: 18, margin: "12px 0", fontSize: 12 }}>

@@ -78,8 +78,40 @@ function DineEaseApp() {
   }, []);
 
   const catalogFromFirestore = menuItems.length > 0;
-  const effectiveCategories = categories.length > 0 ? categories : SAMPLE_CATEGORIES;
-  const effectiveMenuItems = menuItems.length > 0 ? menuItems : SAMPLE_MENU_ITEMS;
+  const effectiveCategories = (() => {
+    if (categories.length === 0) return SAMPLE_CATEGORIES;
+    const catMap = new Map(categories.map((c) => [c.id, c]));
+    const merged = [...categories];
+    for (const sc of SAMPLE_CATEGORIES) {
+      if (!catMap.has(sc.id)) merged.push(sc);
+    }
+    return merged.sort((a, b) => a.sortOrder - b.sortOrder);
+  })();
+  const effectiveMenuItems = (() => {
+    if (menuItems.length === 0) return SAMPLE_MENU_ITEMS;
+    const sampleById = new Map(SAMPLE_MENU_ITEMS.map((s) => [s.id, s]));
+    const upgraded = menuItems.map((item) => {
+      const sample = sampleById.get(item.id);
+      if (
+        sample &&
+        item.isSample === true &&
+        (!item.imageUrl || item.imageUrl === "/assets/dineease-hero.png")
+      ) {
+        return {
+          ...item,
+          imageUrl: sample.imageUrl,
+          imagePosition: sample.imagePosition || "center center",
+          isPopular: item.isPopular ?? sample.isPopular,
+        };
+      }
+      return item;
+    });
+    const isLegacy12Sample =
+      menuItems.length <= 12 && menuItems.every((m) => m.isSample === true);
+    if (!isLegacy12Sample) return upgraded;
+    const existingIds = new Set(upgraded.map((m) => m.id));
+    return [...upgraded, ...SAMPLE_MENU_ITEMS.filter((s) => !existingIds.has(s.id))];
+  })();
   const effectiveCustomizations =
     customizations.length > 0 ? customizations : SAMPLE_CUSTOMIZATIONS;
   const effectiveTables = tables.length > 0 ? tables : SAMPLE_TABLES;

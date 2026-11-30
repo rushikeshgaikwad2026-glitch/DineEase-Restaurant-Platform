@@ -1065,14 +1065,16 @@ export async function updateReservationStatusAndReleaseLocks(
 
 export async function saveMenuItem(item: Omit<MenuItem, "createdAt" | "updatedAt">, isNew: boolean): Promise<void> {
   try {
-    if (isNew) {
-      await setDoc(doc(db, "menuItems", item.id), {
+    const ref = doc(db, "menuItems", item.id);
+    const snap = isNew ? null : await getDoc(ref);
+    if (isNew || !snap?.exists()) {
+      await setDoc(ref, {
         ...item,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     } else {
-      await updateDoc(doc(db, "menuItems", item.id), {
+      await updateDoc(ref, {
         name: item.name,
         categoryId: item.categoryId,
         categoryName: item.categoryName,
@@ -1094,10 +1096,21 @@ export async function saveMenuItem(item: Omit<MenuItem, "createdAt" | "updatedAt
 
 export async function toggleMenuItemAvailability(item: MenuItem): Promise<void> {
   try {
-    await updateDoc(doc(db, "menuItems", item.id), {
-      isAvailable: !item.isAvailable,
-      updatedAt: serverTimestamp(),
-    });
+    const ref = doc(db, "menuItems", item.id);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        ...item,
+        isAvailable: !item.isAvailable,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        isAvailable: !item.isAvailable,
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `menuItems/${item.id}`);
   }
@@ -1391,10 +1404,11 @@ export async function seedSampleDatabase(actor: { uid: string; name: string; rol
     count++;
   }
 
-  // 2. Categories
+  // 2. Categories (add any missing starter categories)
   const existingCats = await getDocs(collection(db, "menuCategories"));
-  if (existingCats.empty) {
-    for (const cat of SAMPLE_CATEGORIES) {
+  const existingCatIds = new Set(existingCats.docs.map((d) => d.id));
+  for (const cat of SAMPLE_CATEGORIES) {
+    if (!existingCatIds.has(cat.id)) {
       batch.set(doc(db, "menuCategories", cat.id), {
         ...cat,
         createdAt: serverTimestamp(),
@@ -1404,10 +1418,11 @@ export async function seedSampleDatabase(actor: { uid: string; name: string; rol
     }
   }
 
-  // 3. Customizations
+  // 3. Customizations (add any missing starter customizations)
   const existingCusts = await getDocs(collection(db, "customizations"));
-  if (existingCusts.empty) {
-    for (const c of SAMPLE_CUSTOMIZATIONS) {
+  const existingCustIds = new Set(existingCusts.docs.map((d) => d.id));
+  for (const c of SAMPLE_CUSTOMIZATIONS) {
+    if (!existingCustIds.has(c.id)) {
       batch.set(doc(db, "customizations", c.id), {
         ...c,
         createdAt: serverTimestamp(),
@@ -1417,13 +1432,28 @@ export async function seedSampleDatabase(actor: { uid: string; name: string; rol
     }
   }
 
-  // 4. Menu Items
+  // 4. Menu Items (add missing starter dishes & upgrade unedited sample imagery)
   const existingMenu = await getDocs(collection(db, "menuItems"));
-  if (existingMenu.empty) {
-    for (const item of SAMPLE_MENU_ITEMS) {
+  const existingMenuMap = new Map(existingMenu.docs.map((d) => [d.id, d.data() as MenuItem]));
+  for (const item of SAMPLE_MENU_ITEMS) {
+    const prev = existingMenuMap.get(item.id);
+    if (!prev) {
       batch.set(doc(db, "menuItems", item.id), {
         ...item,
         createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      count++;
+    } else if (
+      prev.isSample === true &&
+      (!prev.imageUrl || prev.imageUrl === "/assets/dineease-hero.png") &&
+      item.imageUrl &&
+      item.imageUrl !== prev.imageUrl
+    ) {
+      batch.update(doc(db, "menuItems", item.id), {
+        imageUrl: item.imageUrl,
+        imagePosition: item.imagePosition || "center center",
+        isPopular: Boolean(item.isPopular),
         updatedAt: serverTimestamp(),
       });
       count++;

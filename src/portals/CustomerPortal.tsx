@@ -9,6 +9,8 @@ import {
 } from "../components/SharedUI";
 import { CustomerAuthModal } from "../components/CustomerAuthModal";
 import {
+  CATEGORY_PAIRINGS,
+  CATEGORY_PREP_MINUTES,
   RESERVATION_SLOTS,
   SAMPLE_CATEGORIES,
   SAMPLE_CUSTOMIZATIONS,
@@ -75,7 +77,9 @@ export function CustomerPortal({
   const [page, setPage] = useState<CustomerPage>("home");
   const [category, setCategory] = useState("All");
   const [search, setSearch] = useState("");
-  const [vegOnly, setVegOnly] = useState(false);
+  const [dietFilter, setDietFilter] = useState<"all" | "veg" | "nonveg">("all");
+  const [curationFilter, setCurationFilter] = useState<"all" | "popular" | "under200">("all");
+  const [sortBy, setSortBy] = useState<"recommended" | "price-asc" | "price-desc" | "name-asc">("recommended");
   const [selectedDish, setSelectedDish] = useState<MenuItem | null>(null);
   const [editingCartItem, setEditingCartItem] = useState<CartItem | null>(null);
   const [cart, setCart] = useState<CartItem[]>([]);
@@ -171,19 +175,94 @@ export function CustomerPortal({
     showToast(replaceCartKey ? `${dish.name} updated in cart` : `${dish.name} added to your cart`);
   };
 
+  const adjustDishQty = (dish: MenuItem, delta: number) => {
+    if (delta > 0) {
+      if (!dish.isAvailable) {
+        showToast(`${dish.name} is currently unavailable`);
+        return;
+      }
+      setCart((prev) => {
+        const idx = prev.findIndex((i) => i.menuItemId === dish.id);
+        if (idx >= 0) {
+          return prev.map((item, i) =>
+            i === idx ? { ...item, qty: Math.min(50, item.qty + 1) } : item,
+          );
+        }
+        return [
+          ...prev,
+          {
+            cartKey: `${dish.id}__Medium__`,
+            menuItemId: dish.id,
+            name: dish.name,
+            categoryName: dish.categoryName,
+            basePrice: dish.price,
+            unitPrice: dish.price,
+            qty: 1,
+            isVeg: dish.isVeg,
+            imageUrl: dish.imageUrl,
+            imagePosition: dish.imagePosition,
+            spiceLevel: "Medium",
+            addons: [],
+            note: "",
+          },
+        ];
+      });
+      return;
+    }
+
+    setCart((prev) => {
+      const idx = [...prev].reverse().findIndex((i) => i.menuItemId === dish.id);
+      if (idx === -1) return prev;
+      const targetIdx = prev.length - 1 - idx;
+      const target = prev[targetIdx];
+      if (target.qty <= 1) {
+        return prev.filter((_, i) => i !== targetIdx);
+      }
+      return prev.map((item, i) => (i === targetIdx ? { ...item, qty: item.qty - 1 } : item));
+    });
+  };
+
   const subtotal = cart.reduce((sum, item) => sum + item.unitPrice * item.qty, 0);
   const charges = settings.applicableChargesConfigured
     ? Number(((subtotal * (settings.applicableChargesRate || 0)) / 100).toFixed(2))
     : 0;
   const cartTotal = Number((subtotal + charges).toFixed(2));
+  const totalCartItems = cart.reduce((s, i) => s + i.qty, 0);
 
-  const filtered = activeDishes.filter(
-    (d) =>
-      (category === "All" || d.categoryName.toLowerCase() === category.toLowerCase()) &&
-      (!vegOnly || d.isVeg) &&
-      (d.name.toLowerCase().includes(search.toLowerCase()) ||
-        d.description.toLowerCase().includes(search.toLowerCase())),
-  );
+  const filtered = activeDishes
+    .filter((d) => {
+      if (category !== "All" && d.categoryName.toLowerCase() !== category.toLowerCase()) return false;
+      if (dietFilter === "veg" && !d.isVeg) return false;
+      if (dietFilter === "nonveg" && d.isVeg) return false;
+      if (curationFilter === "popular" && !d.isPopular) return false;
+      if (curationFilter === "under200" && d.price > 200) return false;
+      if (
+        search.trim() &&
+        !d.name.toLowerCase().includes(search.toLowerCase()) &&
+        !d.description.toLowerCase().includes(search.toLowerCase()) &&
+        !d.categoryName.toLowerCase().includes(search.toLowerCase())
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .slice()
+    .sort((a, b) => {
+      if (sortBy === "price-asc") return a.price - b.price;
+      if (sortBy === "price-desc") return b.price - a.price;
+      if (sortBy === "name-asc") return a.name.localeCompare(b.name);
+      if (a.isAvailable !== b.isAvailable) return a.isAvailable ? -1 : 1;
+      if (Boolean(a.isPopular) !== Boolean(b.isPopular)) return a.isPopular ? -1 : 1;
+      return 0;
+    });
+
+  const signatureDishes = activeDishes.filter((d) => d.isAvailable && d.isPopular).slice(0, 4);
+  const hasActiveFilters =
+    category !== "All" ||
+    dietFilter !== "all" ||
+    curationFilter !== "all" ||
+    search.trim().length > 0 ||
+    sortBy !== "recommended";
 
   return (
     <div className="customer-app">
@@ -246,65 +325,256 @@ export function CustomerPortal({
         <main className="page-shell">
           <div className="page-title-row">
             <div>
-              <p className="eyebrow">OUR MENU</p>
+              <p className="eyebrow">OUR MENU · {activeDishes.length} DISHES</p>
               <h1>Made for every craving.</h1>
               <p>
-                Indian comfort, Chinese classics and Continental favourites—made fresh to order.
-                {!catalogFromFirestore && " (Showing sample catalogue preview)"}
+                Indian comfort, tandoor grills, Indo-Chinese classics and Continental favourites—made fresh to order.
+                {!catalogFromFirestore && " (Showing starter catalogue preview)"}
               </p>
             </div>
             <div className="menu-controls">
-              <label className="veg-filter-toggle">
-                <input
-                  type="checkbox"
-                  checked={vegOnly}
-                  onChange={(e) => setVegOnly(e.target.checked)}
-                />
-                <span>Veg only</span>
-              </label>
+              <div className="diet-segmented" role="group" aria-label="Dietary filter">
+                {(
+                  [
+                    ["all", "All"],
+                    ["veg", "Veg"],
+                    ["nonveg", "Non-Veg"],
+                  ] as const
+                ).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    className={dietFilter === val ? "active" : ""}
+                    onClick={() => setDietFilter(val)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
               <div className="search">
                 <Icon name="search" />
                 <input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search dishes"
+                  placeholder="Search dishes, curries, noodles..."
                 />
+                {search && (
+                  <button
+                    type="button"
+                    className="search-clear"
+                    aria-label="Clear search"
+                    onClick={() => setSearch("")}
+                  >
+                    <Icon name="close" size={14} />
+                  </button>
+                )}
               </div>
             </div>
           </div>
+
+          {!hasActiveFilters && signatureDishes.length > 0 && (
+            <section className="chef-signatures" aria-label="Chef signatures">
+              <div className="chef-signatures-head">
+                <div>
+                  <p className="eyebrow">CHEF&apos;S SIGNATURES</p>
+                  <h2>Today&apos;s guest favourites</h2>
+                </div>
+                <span className="chef-signatures-meta tabular-nums">
+                  {signatureDishes.length} popular picks
+                </span>
+              </div>
+              <div className="signature-strip">
+                {signatureDishes.map((dish) => {
+                  const inCartQty = cart
+                    .filter((i) => i.menuItemId === dish.id)
+                    .reduce((s, i) => s + i.qty, 0);
+                  return (
+                    <article key={dish.id} className="signature-tile">
+                      <button
+                        type="button"
+                        className="signature-photo-btn"
+                        onClick={() => setSelectedDish(dish)}
+                      >
+                        <DishPhoto
+                          imageUrl={dish.imageUrl}
+                          imagePosition={dish.imagePosition}
+                          alt={dish.name}
+                        />
+                      </button>
+                      <div className="signature-tile-body">
+                        <div className="signature-tile-meta">
+                          <span>{dish.categoryName}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{dish.isVeg ? "Veg" : "Non-Veg"}</span>
+                        </div>
+                        <button
+                          type="button"
+                          className="signature-title-btn"
+                          onClick={() => setSelectedDish(dish)}
+                        >
+                          {dish.name}
+                        </button>
+                        <footer>
+                          <b className="tabular-nums">₹{dish.price}</b>
+                          {inCartQty > 0 ? (
+                            <div className="inline-stepper">
+                              <button
+                                type="button"
+                                aria-label={`Remove one ${dish.name}`}
+                                onClick={() => adjustDishQty(dish, -1)}
+                              >
+                                <Icon name="minus" size={13} />
+                              </button>
+                              <span className="tabular-nums">{inCartQty}</span>
+                              <button
+                                type="button"
+                                aria-label={`Add one more ${dish.name}`}
+                                onClick={() => adjustDishQty(dish, 1)}
+                              >
+                                <Icon name="plus" size={13} />
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              className="quick-add-btn"
+                              onClick={() =>
+                                addToCart(dish, { qty: 1, spiceLevel: "Medium", addons: [], note: "" })
+                              }
+                            >
+                              <Icon name="plus" size={14} /> Add
+                            </button>
+                          )}
+                        </footer>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
           <div className="category-tabs">
-            {["All", ...activeCategories.map((c) => c.name)].map((c) => (
-              <button
-                key={c}
-                className={category === c ? "active" : ""}
-                onClick={() => setCategory(c)}
-              >
-                {c}
-              </button>
-            ))}
+            <button
+              className={category === "All" ? "active" : ""}
+              onClick={() => setCategory("All")}
+            >
+              All <span className="tab-count tabular-nums">{activeDishes.length}</span>
+            </button>
+            {activeCategories.map((c) => {
+              const count = activeDishes.filter(
+                (d) => d.categoryName.toLowerCase() === c.name.toLowerCase(),
+              ).length;
+              return (
+                <button
+                  key={c.id}
+                  className={category === c.name ? "active" : ""}
+                  onClick={() => setCategory(c.name)}
+                >
+                  {c.name} <span className="tab-count tabular-nums">{count}</span>
+                </button>
+              );
+            })}
           </div>
+
+          <div className="menu-discovery-bar">
+            <div className="curation-buttons" role="group" aria-label="Quick curations">
+              {(
+                [
+                  ["all", "All Dishes"],
+                  ["popular", "Chef's Picks"],
+                  ["under200", "Under ₹200"],
+                ] as const
+              ).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  className={curationFilter === val ? "active" : ""}
+                  onClick={() => setCurationFilter(val)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="menu-discovery-right">
+              <span className="menu-count-text tabular-nums">
+                Showing {filtered.length} of {activeDishes.length} dishes
+              </span>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  className="reset-filters-btn"
+                  onClick={() => {
+                    setCategory("All");
+                    setDietFilter("all");
+                    setCurationFilter("all");
+                    setSearch("");
+                    setSortBy("recommended");
+                  }}
+                >
+                  Reset filters
+                </button>
+              )}
+              <select
+                aria-label="Sort menu items"
+                className="menu-sort-select"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+              >
+                <option value="recommended">Sort: Recommended</option>
+                <option value="price-asc">Price: Low to High</option>
+                <option value="price-desc">Price: High to Low</option>
+                <option value="name-asc">Name: A to Z</option>
+              </select>
+            </div>
+          </div>
+
           <div className="menu-grid">
-            {filtered.map((d) => (
-              <FoodCard
-                key={d.id}
-                dish={d}
-                onDetails={() => setSelectedDish(d)}
-                onAdd={() =>
-                  addToCart(d, { qty: 1, spiceLevel: "Medium", addons: [], note: "" })
-                }
-              />
-            ))}
+            {filtered.map((d) => {
+              const qtyInCart = cart
+                .filter((i) => i.menuItemId === d.id)
+                .reduce((s, i) => s + i.qty, 0);
+              return (
+                <FoodCard
+                  key={d.id}
+                  dish={d}
+                  qtyInCart={qtyInCart}
+                  onDetails={() => setSelectedDish(d)}
+                  onAdjustQty={(delta) => adjustDishQty(d, delta)}
+                  onAdd={() =>
+                    addToCart(d, { qty: 1, spiceLevel: "Medium", addons: [], note: "" })
+                  }
+                />
+              );
+            })}
           </div>
           {!filtered.length && (
             <EmptyState
               title="No dishes found"
-              text="Try another search or browse all menu categories."
+              text="Try another search or reset your dietary and category filters."
+              cta="Reset all filters"
               onClick={() => {
                 setSearch("");
                 setCategory("All");
-                setVegOnly(false);
+                setDietFilter("all");
+                setCurationFilter("all");
+                setSortBy("recommended");
               }}
             />
+          )}
+
+          {totalCartItems > 0 && (
+            <div className="menu-mini-cart-bar" role="region" aria-label="Cart summary">
+              <div>
+                <strong className="tabular-nums">
+                  {totalCartItems} {totalCartItems === 1 ? "item" : "items"} in cart
+                </strong>
+                <span className="tabular-nums">Subtotal ₹{subtotal}</span>
+              </div>
+              <Button onClick={() => go("cart")}>
+                Review cart <Icon name="arrow" size={16} />
+              </Button>
+            </div>
           )}
         </main>
       )}
@@ -387,6 +657,7 @@ export function CustomerPortal({
       {selectedDish && (
         <ItemModal
           dish={selectedDish}
+          allDishes={activeDishes}
           customizations={activeCustomizations}
           initialCartItem={editingCartItem}
           close={() => {
@@ -394,6 +665,9 @@ export function CustomerPortal({
             setEditingCartItem(null);
           }}
           add={(opts) => addToCart(selectedDish, opts, editingCartItem?.cartKey)}
+          onQuickAddPairing={(pairingDish) =>
+            addToCart(pairingDish, { qty: 1, spiceLevel: "Medium", addons: [], note: "" })
+          }
         />
       )}
 
@@ -431,8 +705,9 @@ function CustomerHome({
   browseCategory: (c: string) => void;
   onSelectDish: (d: MenuItem) => void;
 }) {
-  const featured = dishes.filter((d) => d.isAvailable).slice(0, 3);
-  const heroDish = dishes.find((d) => d.isPopular) || dishes[0];
+  const popularAvailable = dishes.filter((d) => d.isAvailable && d.isPopular);
+  const featured = (popularAvailable.length >= 3 ? popularAvailable : dishes.filter((d) => d.isAvailable)).slice(0, 3);
+  const heroDish = dishes.find((d) => d.isPopular && d.isAvailable) || dishes[0];
 
   return (
     <main>
@@ -580,44 +855,127 @@ function CustomerHome({
   );
 }
 
+function DishPhoto({
+  imageUrl,
+  imagePosition,
+  alt,
+}: {
+  imageUrl?: string;
+  imagePosition?: string;
+  alt: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  const safeUrl =
+    imageUrl &&
+    (imageUrl.startsWith("/assets/") ||
+      imageUrl.startsWith("https://") ||
+      imageUrl.startsWith("data:image/"))
+      ? imageUrl
+      : "/assets/dineease-hero.png";
+
+  if (failed) {
+    return (
+      <div className="dish-photo-fallback" aria-label={alt}>
+        <Icon name="leaf" size={26} />
+        <span>{alt}</span>
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={safeUrl}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      style={{ objectPosition: imagePosition || "center center" }}
+      loading="lazy"
+    />
+  );
+}
+
 function FoodCard({
   dish,
+  qtyInCart,
   onDetails,
+  onAdjustQty,
   onAdd,
 }: {
   dish: MenuItem;
+  qtyInCart: number;
   onDetails: () => void;
+  onAdjustQty: (delta: number) => void;
   onAdd: () => void;
 }) {
+  const prepMins = CATEGORY_PREP_MINUTES[dish.categoryName] ?? 18;
   return (
     <article className={`food-card ${!dish.isAvailable ? "unavailable" : ""}`}>
       <button
+        type="button"
         className="food-card-image"
-        style={formatDishImageStyle(dish.imageUrl, dish.imagePosition)}
         onClick={onDetails}
         aria-label={`View details for ${dish.name}`}
       >
-        <span className={dish.isVeg ? "veg-dot" : "veg-dot nonveg"} title={dish.isVeg ? "Vegetarian" : "Non-Vegetarian"}></span>
+        <DishPhoto
+          imageUrl={dish.imageUrl}
+          imagePosition={dish.imagePosition}
+          alt={dish.name}
+        />
+        <span
+          className={dish.isVeg ? "veg-dot" : "veg-dot nonveg"}
+          title={dish.isVeg ? "Vegetarian" : "Non-Vegetarian"}
+        ></span>
         {dish.isPopular && <Badge tone="accent">Popular</Badge>}
         {!dish.isAvailable && <div className="sold-out">Currently unavailable</div>}
       </button>
       <div className="food-card-body">
         <div>
-          <p className="food-category">{dish.categoryName}</p>
-          <h3>{dish.name}</h3>
+          <p className="food-meta-line">
+            <span>{dish.categoryName}</span>
+            <span aria-hidden="true">·</span>
+            <span>~{prepMins} min</span>
+          </p>
+          <button type="button" className="food-title-btn" onClick={onDetails}>
+            <h3>{dish.name}</h3>
+          </button>
           <p>{dish.description}</p>
         </div>
         <footer>
-          <b>₹{dish.price}</b>
-          <button disabled={!dish.isAvailable} onClick={onAdd}>
-            {!dish.isAvailable ? (
-              "Unavailable"
-            ) : (
-              <>
-                <Icon name="plus" size={17} /> Add
-              </>
+          <div className="food-price-group">
+            <b className="tabular-nums">₹{dish.price}</b>
+            {dish.isAvailable && (
+              <button type="button" className="customize-link" onClick={onDetails}>
+                Customize
+              </button>
             )}
-          </button>
+          </div>
+          {!dish.isAvailable ? (
+            <button type="button" disabled>
+              Unavailable
+            </button>
+          ) : qtyInCart > 0 ? (
+            <div className="inline-stepper" aria-label={`Quantity in cart for ${dish.name}`}>
+              <button
+                type="button"
+                aria-label={`Decrease quantity of ${dish.name}`}
+                onClick={() => onAdjustQty(-1)}
+              >
+                <Icon name="minus" size={14} />
+              </button>
+              <span className="tabular-nums">{qtyInCart}</span>
+              <button
+                type="button"
+                aria-label={`Increase quantity of ${dish.name}`}
+                onClick={() => onAdjustQty(1)}
+              >
+                <Icon name="plus" size={14} />
+              </button>
+            </div>
+          ) : (
+            <button type="button" onClick={onAdd}>
+              <Icon name="plus" size={17} /> Add
+            </button>
+          )}
         </footer>
       </div>
     </article>
@@ -626,24 +984,35 @@ function FoodCard({
 
 function ItemModal({
   dish,
+  allDishes,
   customizations,
   initialCartItem,
   close,
   add,
+  onQuickAddPairing,
 }: {
   dish: MenuItem;
+  allDishes: MenuItem[];
   customizations: CustomizationGroup[];
   initialCartItem: CartItem | null;
   close: () => void;
   add: (opts: { qty: number; spiceLevel: string; addons: string[]; note: string }) => void;
+  onQuickAddPairing: (pairingDish: MenuItem) => void;
 }) {
   const [qty, setQty] = useState(initialCartItem?.qty || 1);
   const [spiceLevel, setSpiceLevel] = useState(initialCartItem?.spiceLevel || "Medium");
   const [addons, setAddons] = useState<string[]>(initialCartItem?.addons || []);
   const [note, setNote] = useState(initialCartItem?.note || "");
+  const [addedPairings, setAddedPairings] = useState<string[]>([]);
 
   const spiceGroup = customizations.find((g) => !g.multiSelect);
   const addonGroup = customizations.find((g) => g.multiSelect);
+  const prepMins = CATEGORY_PREP_MINUTES[dish.categoryName] ?? 18;
+
+  const pairingIds = CATEGORY_PAIRINGS[dish.categoryName] || ["dish_28", "dish_12"];
+  const pairings = pairingIds
+    .map((id) => allDishes.find((d) => d.id === id && d.id !== dish.id && d.isAvailable))
+    .filter((d): d is MenuItem => Boolean(d));
 
   const addonTotal = addons.reduce((acc, label) => {
     const found = addonGroup?.options.find((o) => o.label === label);
@@ -662,14 +1031,22 @@ function ItemModal({
         <button className="modal-close" onClick={close} aria-label="Close dish modal">
           <Icon name="close" />
         </button>
-        <div
-          className="item-modal-image"
-          style={formatDishImageStyle(dish.imageUrl, dish.imagePosition)}
-        ></div>
+        <div className="item-modal-image">
+          <DishPhoto
+            imageUrl={dish.imageUrl}
+            imagePosition={dish.imagePosition}
+            alt={dish.name}
+          />
+        </div>
         <div className="item-modal-content">
-          <Badge tone={dish.isVeg ? "success" : "warning"}>
-            {dish.isVeg ? "Vegetarian" : "Non-Vegetarian"}
-          </Badge>
+          <div className="item-modal-eyebrow">
+            <span className={dish.isVeg ? "veg-dot" : "veg-dot nonveg"}></span>
+            <span>{dish.isVeg ? "Vegetarian" : "Non-Vegetarian"}</span>
+            <span aria-hidden="true">·</span>
+            <span>{dish.categoryName}</span>
+            <span aria-hidden="true">·</span>
+            <span>~{prepMins} min prep</span>
+          </div>
           <h2>{dish.name}</h2>
           <p>{dish.description}</p>
 
@@ -723,6 +1100,43 @@ function ItemModal({
               maxLength={240}
             />
           </label>
+
+          {pairings.length > 0 && (
+            <div className="pairing-box">
+              <strong>Pairs well with</strong>
+              <div className="pairing-list">
+                {pairings.map((p) => {
+                  const done = addedPairings.includes(p.id);
+                  return (
+                    <div key={p.id} className="pairing-row">
+                      <div className="pairing-thumb">
+                        <DishPhoto
+                          imageUrl={p.imageUrl}
+                          imagePosition={p.imagePosition}
+                          alt={p.name}
+                        />
+                      </div>
+                      <div>
+                        <b>{p.name}</b>
+                        <small className="tabular-nums">₹{p.price}</small>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={done}
+                        onClick={() => {
+                          onQuickAddPairing(p);
+                          setAddedPairings((prev) => [...prev, p.id]);
+                        }}
+                      >
+                        {done ? "Added" : "+ Add"}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="modal-action">
             <div className="quantity">
               <button
@@ -732,7 +1146,7 @@ function ItemModal({
               >
                 <Icon name="minus" size={16} />
               </button>
-              <b>{qty}</b>
+              <b className="tabular-nums">{qty}</b>
               <button
                 type="button"
                 onClick={() => setQty(Math.min(50, qty + 1))}
