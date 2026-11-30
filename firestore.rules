@@ -1,0 +1,946 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 4.1: Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Phase 3: Primitive Helpers
+    // =========================================================================
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailKey(id) {
+      return id is string && id.size() >= 3 && id.size() <= 160 && id.matches('^[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function isValidOrderRef(ref) {
+      return ref is string && ref.size() >= 4 && ref.size() <= 24 && ref.matches('^#?[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isNonEmptyStr(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isOptStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function staffDocExists(uid) {
+      return exists(/databases/$(database)/documents/staff/$(uid));
+    }
+
+    function staffRole(uid) {
+      return get(/databases/$(database)/documents/staff/$(uid)).data.role;
+    }
+
+    function staffIsActive(uid) {
+      return get(/databases/$(database)/documents/staff/$(uid)).data.active == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'rushikeshgaikwad2027@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isSignedIn() && staffDocExists(request.auth.uid) && staffIsActive(request.auth.uid) && staffRole(request.auth.uid) == 'Administrator'
+      );
+    }
+
+    function isManagerOrAdmin() {
+      return isAdmin() || (
+        isSignedIn() && staffDocExists(request.auth.uid) && staffIsActive(request.auth.uid) && staffRole(request.auth.uid) == 'Restaurant Manager'
+      );
+    }
+
+    function isStaff() {
+      return isAdmin() || (
+        isSignedIn() && staffDocExists(request.auth.uid) && staffIsActive(request.auth.uid) &&
+        staffRole(request.auth.uid) in ['Administrator', 'Restaurant Manager', 'Cashier']
+      );
+    }
+
+    function isKitchen() {
+      return isManagerOrAdmin() || (
+        isSignedIn() && staffDocExists(request.auth.uid) && staffIsActive(request.auth.uid) &&
+        staffRole(request.auth.uid) in ['Kitchen Staff', 'Restaurant Manager', 'Administrator']
+      );
+    }
+
+    function isAnyOperationalStaff() {
+      return isStaff() || isKitchen();
+    }
+
+    // =========================================================================
+    // Pillar 2: Standalone Validation Blueprints
+    // =========================================================================
+
+    function isValidUser(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'role', 'active', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && isNonEmptyStr(data.displayName, 100)
+        && data.role in ['Customer', 'Kitchen Staff', 'Cashier', 'Restaurant Manager', 'Administrator']
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data, userId) {
+      return data.keys().hasAll(['uid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'phone', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && (!('email' in data) || isOptStr(data.email, 160))
+        && (!('phone' in data) || isOptStr(data.phone, 32))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomer(data, customerId) {
+      return data.keys().hasAll(['id', 'fullName', 'phone', 'totalOrders', 'totalReservations', 'isSample', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'uid', 'fullName', 'phone', 'email', 'totalOrders', 'totalReservations', 'isSample', 'lastActivityAt', 'createdAt', 'updatedAt'])
+        && data.id == customerId
+        && isValidId(data.id)
+        && (!('uid' in data) || isOptStr(data.uid, 128))
+        && isNonEmptyStr(data.fullName, 100)
+        && isNonEmptyStr(data.phone, 32)
+        && (!('email' in data) || isOptStr(data.email, 160))
+        && data.totalOrders is int && data.totalOrders >= 0
+        && data.totalReservations is int && data.totalReservations >= 0
+        && data.isSample is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaff(data, staffId) {
+      return data.keys().hasAll(['uid', 'fullName', 'email', 'role', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'email', 'phone', 'role', 'active', 'isSample', 'createdAt', 'updatedAt'])
+        && data.uid == staffId
+        && isValidId(data.uid)
+        && isNonEmptyStr(data.fullName, 100)
+        && isNonEmptyStr(data.email, 160)
+        && (!('phone' in data) || isOptStr(data.phone, 32))
+        && data.role in ['Administrator', 'Restaurant Manager', 'Cashier', 'Kitchen Staff']
+        && data.active is bool
+        && (!('isSample' in data) || data.isSample is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffInvite(data, inviteEmail) {
+      return data.keys().hasAll(['email', 'fullName', 'role', 'active', 'invitedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'fullName', 'role', 'active', 'invitedBy', 'createdAt', 'updatedAt'])
+        && data.email == inviteEmail
+        && isValidEmailKey(data.email)
+        && isNonEmptyStr(data.fullName, 100)
+        && data.role in ['Administrator', 'Restaurant Manager', 'Cashier', 'Kitchen Staff']
+        && data.active is bool
+        && isNonEmptyStr(data.invitedBy, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMenuCategory(data, categoryId) {
+      return data.keys().hasAll(['id', 'name', 'sortOrder', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'description', 'sortOrder', 'active', 'createdAt', 'updatedAt'])
+        && data.id == categoryId
+        && isValidId(data.id)
+        && isNonEmptyStr(data.name, 60)
+        && (!('description' in data) || isOptStr(data.description, 240))
+        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 999
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMenuItem(data, itemId) {
+      return data.keys().hasAll(['id', 'name', 'categoryId', 'categoryName', 'description', 'price', 'isVeg', 'isAvailable', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'categoryId', 'categoryName', 'description', 'price', 'isVeg', 'isAvailable', 'isPopular', 'imageUrl', 'imagePosition', 'customizationIds', 'isSample', 'createdAt', 'updatedAt'])
+        && data.id == itemId
+        && isValidId(data.id)
+        && isNonEmptyStr(data.name, 100)
+        && isNonEmptyStr(data.categoryId, 64)
+        && isNonEmptyStr(data.categoryName, 60)
+        && isNonEmptyStr(data.description, 400)
+        && (data.price is int || data.price is float) && data.price >= 0 && data.price <= 100000
+        && data.isVeg is bool
+        && data.isAvailable is bool
+        && (!('isPopular' in data) || data.isPopular is bool)
+        && (!('imageUrl' in data) || (isOptStr(data.imageUrl, 120000) && (data.imageUrl == '' || data.imageUrl.matches('^(/assets/|https://|data:image/(png|jpeg|jpg|webp);base64,).*'))))
+        && (!('imagePosition' in data) || isOptStr(data.imagePosition, 40))
+        && (!('customizationIds' in data) || (data.customizationIds is list && data.customizationIds.size() <= 10 && (data.customizationIds.size() == 0 || data.customizationIds[0] is string)))
+        && (!('isSample' in data) || data.isSample is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomization(data, custId) {
+      return data.keys().hasAll(['id', 'name', 'required', 'multiSelect', 'options', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'required', 'multiSelect', 'options', 'active', 'createdAt', 'updatedAt'])
+        && data.id == custId
+        && isValidId(data.id)
+        && isNonEmptyStr(data.name, 80)
+        && data.required is bool
+        && data.multiSelect is bool
+        && data.options is list && data.options.size() >= 1 && data.options.size() <= 15 && data.options[0] is map
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrder(data, orderId) {
+      return data.keys().hasAll(['id', 'orderRef', 'customerUid', 'customerName', 'customerPhone', 'mode', 'status', 'paymentMethod', 'paymentStatus', 'subtotal', 'charges', 'total', 'itemCount', 'itemsSummary', 'cancellationStatus', 'isGuest', 'isSample', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'orderRef', 'customerUid', 'customerName', 'customerPhone', 'customerEmail', 'mode', 'tableNumber', 'status', 'paymentMethod', 'paymentStatus', 'subtotal', 'charges', 'total', 'itemCount', 'itemsSummary', 'orderNote', 'estimatedPrepMinutes', 'cancellationStatus', 'cancellationReason', 'confirmedBy', 'confirmedAt', 'preparingAt', 'readyAt', 'completedAt', 'isGuest', 'isSample', 'serverSignature', 'createdAt', 'updatedAt'])
+        && data.id == orderId
+        && isValidId(data.id)
+        && isValidOrderRef(data.orderRef)
+        && isOptStr(data.customerUid, 128)
+        && isNonEmptyStr(data.customerName, 100)
+        && isNonEmptyStr(data.customerPhone, 32)
+        && (!('customerEmail' in data) || isOptStr(data.customerEmail, 160))
+        && data.mode in ['Takeaway', 'Dine-in']
+        && (!('tableNumber' in data) || isOptStr(data.tableNumber, 24))
+        && data.status in ['Placed', 'Confirmed', 'Preparing', 'Ready for Pickup', 'Completed', 'Rejected', 'Cancelled']
+        && data.paymentMethod in ['UPI', 'Debit / Credit Card', 'Cash at Restaurant']
+        && data.paymentStatus in ['Simulated Paid', 'Pay at Counter', 'Pending', 'Refunded (Test Mode)']
+        && (data.subtotal is int || data.subtotal is float) && data.subtotal >= 0 && data.subtotal <= 500000
+        && (data.charges is int || data.charges is float) && data.charges >= 0 && data.charges <= 100000
+        && (data.total is int || data.total is float) && data.total >= 0 && data.total <= 600000
+        && data.itemCount is int && data.itemCount >= 1 && data.itemCount <= 100
+        && isNonEmptyStr(data.itemsSummary, 400)
+        && (!('orderNote' in data) || isOptStr(data.orderNote, 300))
+        && (!('estimatedPrepMinutes' in data) || (data.estimatedPrepMinutes is int && data.estimatedPrepMinutes >= 5 && data.estimatedPrepMinutes <= 240))
+        && data.cancellationStatus in ['None', 'Requested', 'Approved', 'Rejected']
+        && (!('cancellationReason' in data) || isOptStr(data.cancellationReason, 240))
+        && (!('confirmedBy' in data) || isOptStr(data.confirmedBy, 128))
+        && (!('serverSignature' in data) || isOptStr(data.serverSignature, 128))
+        && data.isGuest is bool
+        && data.isSample is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderItem(data, itemId) {
+      return data.keys().hasAll(['id', 'orderId', 'customerUid', 'menuItemId', 'menuItemName', 'unitPrice', 'qty', 'lineTotal', 'createdAt'])
+        && data.keys().hasOnly(['id', 'orderId', 'customerUid', 'menuItemId', 'menuItemName', 'unitPrice', 'qty', 'spiceLevel', 'addons', 'lineTotal', 'note', 'createdAt'])
+        && data.id == itemId
+        && isValidId(data.id)
+        && isValidId(data.orderId)
+        && isOptStr(data.customerUid, 128)
+        && isValidId(data.menuItemId)
+        && isNonEmptyStr(data.menuItemName, 100)
+        && (data.unitPrice is int || data.unitPrice is float) && data.unitPrice >= 0 && data.unitPrice <= 100000
+        && data.qty is int && data.qty >= 1 && data.qty <= 50
+        && (!('spiceLevel' in data) || isOptStr(data.spiceLevel, 32))
+        && (!('addons' in data) || (data.addons is list && data.addons.size() <= 10 && (data.addons.size() == 0 || data.addons[0] is string)))
+        && (data.lineTotal is int || data.lineTotal is float) && data.lineTotal >= 0 && data.lineTotal <= 500000
+        && (!('note' in data) || isOptStr(data.note, 240))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidOrderTracking(data, orderRefKey) {
+      return data.keys().hasAll(['orderRef', 'orderId', 'mode', 'status', 'cancellationStatus', 'estimatedPrepMinutes', 'itemCount', 'itemsSummary', 'total', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orderRef', 'orderId', 'mode', 'status', 'cancellationStatus', 'estimatedPrepMinutes', 'itemCount', 'itemsSummary', 'total', 'confirmedAt', 'preparingAt', 'readyAt', 'completedAt', 'createdAt', 'updatedAt'])
+        && data.orderRef == orderRefKey
+        && isValidOrderRef(data.orderRef)
+        && isValidId(data.orderId)
+        && data.mode in ['Takeaway', 'Dine-in']
+        && data.status in ['Placed', 'Confirmed', 'Preparing', 'Ready for Pickup', 'Completed', 'Rejected', 'Cancelled']
+        && data.cancellationStatus in ['None', 'Requested', 'Approved', 'Rejected']
+        && data.estimatedPrepMinutes is int && data.estimatedPrepMinutes >= 5 && data.estimatedPrepMinutes <= 240
+        && data.itemCount is int && data.itemCount >= 1 && data.itemCount <= 100
+        && isNonEmptyStr(data.itemsSummary, 400)
+        && (data.total is int || data.total is float) && data.total >= 0 && data.total <= 600000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTable(data, tableId) {
+      return data.keys().hasAll(['id', 'tableCode', 'label', 'capacity', 'capacityConfigured', 'zone', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'tableCode', 'label', 'capacity', 'capacityConfigured', 'zone', 'active', 'isSample', 'createdAt', 'updatedAt'])
+        && data.id == tableId
+        && isValidId(data.id)
+        && isNonEmptyStr(data.tableCode, 16)
+        && isNonEmptyStr(data.label, 40)
+        && data.capacity is int && data.capacity >= 1 && data.capacity <= 30
+        && data.capacityConfigured is bool
+        && isNonEmptyStr(data.zone, 40)
+        && data.active is bool
+        && (!('isSample' in data) || data.isSample is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReservation(data, resId) {
+      return data.keys().hasAll(['id', 'reservationRef', 'customerUid', 'customerName', 'customerPhone', 'date', 'timeSlot', 'timeLabel', 'partySize', 'durationMinutes', 'gracePeriodMinutes', 'tableId', 'tableCode', 'status', 'isGuest', 'isSample', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'reservationRef', 'customerUid', 'customerName', 'customerPhone', 'customerEmail', 'date', 'timeSlot', 'timeLabel', 'partySize', 'durationMinutes', 'gracePeriodMinutes', 'tableId', 'tableCode', 'status', 'specialRequests', 'isGuest', 'isSample', 'createdAt', 'updatedAt'])
+        && data.id == resId
+        && isValidId(data.id)
+        && isValidOrderRef(data.reservationRef)
+        && isOptStr(data.customerUid, 128)
+        && isNonEmptyStr(data.customerName, 100)
+        && isNonEmptyStr(data.customerPhone, 32)
+        && (!('customerEmail' in data) || isOptStr(data.customerEmail, 160))
+        && data.date is string && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.timeSlot is string && data.timeSlot.matches('^\\d{2}-\\d{2}$')
+        && isNonEmptyStr(data.timeLabel, 16)
+        && data.partySize is int && data.partySize >= 1 && data.partySize <= 30
+        && data.durationMinutes == 90
+        && data.gracePeriodMinutes == 15
+        && isValidId(data.tableId)
+        && isNonEmptyStr(data.tableCode, 16)
+        && data.status in ['Pending', 'Confirmed', 'Seated', 'Completed', 'Cancelled', 'No-Show']
+        && (!('specialRequests' in data) || isOptStr(data.specialRequests, 300))
+        && data.isGuest is bool
+        && data.isSample is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReservationLock(data, lockId) {
+      return data.keys().hasAll(['id', 'reservationId', 'tableId', 'tableCode', 'date', 'blockSlot', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'reservationId', 'tableId', 'tableCode', 'date', 'blockSlot', 'status', 'createdAt', 'updatedAt'])
+        && data.id == lockId
+        && isValidId(data.id)
+        && isValidId(data.reservationId)
+        && isValidId(data.tableId)
+        && isNonEmptyStr(data.tableCode, 16)
+        && data.date is string && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.blockSlot is string && data.blockSlot.matches('^\\d{2}-\\d{2}$')
+        && data.status in ['Active', 'Released']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPayment(data, payId) {
+      return data.keys().hasAll(['id', 'orderId', 'orderRef', 'customerUid', 'method', 'amount', 'status', 'testMode', 'referenceCode', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'orderId', 'orderRef', 'customerUid', 'method', 'amount', 'status', 'testMode', 'referenceCode', 'isSample', 'createdAt', 'updatedAt'])
+        && data.id == payId
+        && isValidId(data.id)
+        && isValidId(data.orderId)
+        && isValidOrderRef(data.orderRef)
+        && isOptStr(data.customerUid, 128)
+        && data.method in ['UPI', 'Debit / Credit Card', 'Cash at Restaurant']
+        && (data.amount is int || data.amount is float) && data.amount >= 0 && data.amount <= 600000
+        && data.status in ['Simulated Paid', 'Pay at Counter', 'Pending', 'Refunded (Test Mode)']
+        && data.testMode == true
+        && isNonEmptyStr(data.referenceCode, 64)
+        && (!('isSample' in data) || data.isSample is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data, notifId) {
+      return data.keys().hasAll(['id', 'recipientUid', 'recipientRole', 'type', 'title', 'message', 'read', 'createdAt'])
+        && data.keys().hasOnly(['id', 'recipientUid', 'recipientRole', 'type', 'title', 'message', 'relatedId', 'read', 'createdAt'])
+        && data.id == notifId
+        && isValidId(data.id)
+        && isOptStr(data.recipientUid, 128)
+        && data.recipientRole in ['Customer', 'Staff', 'Kitchen', 'Admin', 'All']
+        && data.type in ['order', 'reservation', 'kitchen', 'system']
+        && isNonEmptyStr(data.title, 120)
+        && isNonEmptyStr(data.message, 320)
+        && (!('relatedId' in data) || isOptStr(data.relatedId, 128))
+        && data.read is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidActivityLog(data, logId) {
+      return data.keys().hasAll(['id', 'actorUid', 'actorName', 'actorRole', 'action', 'entityType', 'entityId', 'createdAt'])
+        && data.keys().hasOnly(['id', 'actorUid', 'actorName', 'actorRole', 'action', 'entityType', 'entityId', 'details', 'createdAt'])
+        && data.id == logId
+        && isValidId(data.id)
+        && isOptStr(data.actorUid, 128)
+        && isNonEmptyStr(data.actorName, 100)
+        && isNonEmptyStr(data.actorRole, 40)
+        && isNonEmptyStr(data.action, 140)
+        && isNonEmptyStr(data.entityType, 40)
+        && isNonEmptyStr(data.entityId, 128)
+        && (!('details' in data) || isOptStr(data.details, 300))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['restaurantName', 'city', 'state', 'tableCount', 'takeawayEnabled', 'dineInMethod', 'homeDeliveryEnabled', 'manualOrderConfirmationRequired', 'reservationDurationMinutes', 'reservationGraceMinutes', 'reservationModifyCutoffHours', 'reservationAdvancePaymentRequired', 'paymentTestMode', 'updatedAt'])
+        && data.keys().hasOnly(['restaurantName', 'outletType', 'city', 'state', 'address', 'cuisines', 'tableCount', 'openingHoursConfigured', 'openingHours', 'takeawayEnabled', 'dineInMethod', 'homeDeliveryEnabled', 'manualOrderConfirmationRequired', 'reservationDurationMinutes', 'reservationGraceMinutes', 'reservationModifyCutoffHours', 'reservationAdvancePaymentRequired', 'applicableChargesConfigured', 'applicableChargesRate', 'upiEnabled', 'cardEnabled', 'cashEnabled', 'paymentTestMode', 'updatedAt'])
+        && isNonEmptyStr(data.restaurantName, 100)
+        && (!('outletType' in data) || isOptStr(data.outletType, 60))
+        && isNonEmptyStr(data.city, 60)
+        && isNonEmptyStr(data.state, 60)
+        && (!('address' in data) || isOptStr(data.address, 240))
+        && (!('cuisines' in data) || isOptStr(data.cuisines, 160))
+        && data.tableCount is int && data.tableCount >= 1 && data.tableCount <= 200
+        && (!('openingHoursConfigured' in data) || data.openingHoursConfigured is bool)
+        && (!('openingHours' in data) || isOptStr(data.openingHours, 160))
+        && data.takeawayEnabled is bool
+        && data.dineInMethod in ['pending_configuration', 'pre_order', 'table_qr']
+        && data.homeDeliveryEnabled == false
+        && data.manualOrderConfirmationRequired is bool
+        && data.reservationDurationMinutes == 90
+        && data.reservationGraceMinutes == 15
+        && data.reservationModifyCutoffHours == 2
+        && data.reservationAdvancePaymentRequired == false
+        && (!('applicableChargesConfigured' in data) || data.applicableChargesConfigured is bool)
+        && (!('applicableChargesRate' in data) || ((data.applicableChargesRate is int || data.applicableChargesRate is float) && data.applicableChargesRate >= 0 && data.applicableChargesRate <= 30))
+        && (!('upiEnabled' in data) || data.upiEnabled is bool)
+        && (!('cardEnabled' in data) || data.cardEnabled is bool)
+        && (!('cashEnabled' in data) || data.cashEnabled is bool)
+        && data.paymentTestMode == true
+        && data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Match Rules
+    // =========================================================================
+
+    match /test/{docId} {
+      allow get: if isValidId(docId);
+    }
+
+    // Users: strict owner/admin read, self-create locked to role='Customer'
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isAdmin() || isStaff() || (isSignedIn() && request.auth.uid == userId));
+      allow list: if isAdmin() || isManagerOrAdmin();
+
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUser(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().active == true
+        && (
+          incoming().role == 'Customer' ||
+          (isBootstrappedAdmin() && incoming().role == 'Administrator')
+        );
+
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidUser(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            request.auth.uid == userId
+            && incoming().role == existing().role
+            && incoming().active == existing().active
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          )
+        );
+    }
+
+    // Private PII subcollection for users
+    match /users/{userId}/private/{docId} {
+      allow get: if isValidId(userId) && isValidId(docId) && (isAdmin() || isStaff() || (isSignedIn() && request.auth.uid == userId));
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isValidId(docId)
+        && request.auth.uid == userId
+        && isValidUserPrivate(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidId(docId)
+        && isValidUserPrivate(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (request.auth.uid == userId && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'updatedAt']))
+        );
+    }
+
+    // Customers CRM records (PII protected)
+    match /customers/{customerId} {
+      allow get: if isValidId(customerId) && (isStaff() || (isSignedIn() && resource.data.uid == request.auth.uid));
+      allow list: if isStaff() || (isSignedIn() && resource.data.uid == request.auth.uid);
+
+      allow create: if isValidId(customerId)
+        && isValidCustomer(incoming(), customerId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isStaff() ||
+          (isSignedIn() && incoming().uid == request.auth.uid && incoming().isSample == false) ||
+          (!isSignedIn() && incoming().uid == '' && incoming().isSample == false)
+        );
+
+      allow update: if isSignedIn()
+        && isValidId(customerId)
+        && isValidCustomer(incoming(), customerId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isStaff() ||
+          (
+            existing().uid == request.auth.uid
+            && incoming().uid == existing().uid
+            && incoming().isSample == existing().isSample
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'email', 'totalOrders', 'totalReservations', 'lastActivityAt', 'updatedAt'])
+          )
+        );
+    }
+
+    // Staff RBAC records (Admin-only provisioning or verified invite claim)
+    match /staff/{staffId} {
+      allow get: if isValidId(staffId) && (isAdmin() || isManagerOrAdmin() || (isSignedIn() && request.auth.uid == staffId));
+      allow list: if isAdmin() || isManagerOrAdmin();
+
+      allow create: if isSignedIn()
+        && isValidId(staffId)
+        && isValidStaff(incoming(), staffId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isBootstrappedAdmin() && staffId == request.auth.uid && incoming().role == 'Administrator'
+          ) ||
+          (
+            isVerifiedUser()
+            && staffId == request.auth.uid
+            && exists(/databases/$(database)/documents/staffInvites/$(request.auth.token.email.lower()))
+            && get(/databases/$(database)/documents/staffInvites/$(request.auth.token.email.lower())).data.active == true
+            && get(/databases/$(database)/documents/staffInvites/$(request.auth.token.email.lower())).data.role == incoming().role
+            && incoming().email == request.auth.token.email.lower()
+            && incoming().active == true
+          )
+        );
+
+      allow update: if isAdmin()
+        && isValidId(staffId)
+        && isValidStaff(incoming(), staffId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidId(staffId);
+    }
+
+    // Staff invites created strictly by Administrator
+    match /staffInvites/{inviteEmail} {
+      allow get: if isValidEmailKey(inviteEmail) && (isAdmin() || (isVerifiedUser() && inviteEmail == request.auth.token.email.lower()));
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidEmailKey(inviteEmail)
+        && isValidStaffInvite(incoming(), inviteEmail)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidEmailKey(inviteEmail)
+        && isValidStaffInvite(incoming(), inviteEmail)
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidEmailKey(inviteEmail);
+    }
+
+    // Menu catalog (publicly readable non-PII)
+    match /menuCategories/{categoryId} {
+      allow get: if isValidId(categoryId);
+      allow list: if request.auth == null || request.auth != null;
+
+      allow create: if isManagerOrAdmin()
+        && isValidId(categoryId)
+        && isValidMenuCategory(incoming(), categoryId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isManagerOrAdmin()
+        && isValidId(categoryId)
+        && isValidMenuCategory(incoming(), categoryId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidId(categoryId);
+    }
+
+    match /menuItems/{itemId} {
+      allow get: if isValidId(itemId);
+      allow list: if request.auth == null || request.auth != null;
+
+      allow create: if isManagerOrAdmin()
+        && isValidId(itemId)
+        && isValidMenuItem(incoming(), itemId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(itemId)
+        && isValidMenuItem(incoming(), itemId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isManagerOrAdmin() ||
+          (isStaff() && incoming().diff(existing()).affectedKeys().hasOnly(['isAvailable', 'updatedAt']))
+        );
+
+      allow delete: if isManagerOrAdmin() && isValidId(itemId);
+    }
+
+    match /customizations/{custId} {
+      allow get: if isValidId(custId);
+      allow list: if request.auth == null || request.auth != null;
+
+      allow create: if isManagerOrAdmin()
+        && isValidId(custId)
+        && isValidCustomization(incoming(), custId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isManagerOrAdmin()
+        && isValidId(custId)
+        && isValidCustomization(incoming(), custId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidId(custId);
+    }
+
+    // Orders (PII protected; strict state transitions)
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && (isAnyOperationalStaff() || (isSignedIn() && resource.data.customerUid == request.auth.uid));
+      allow list: if isAnyOperationalStaff() || (isSignedIn() && resource.data.customerUid == request.auth.uid);
+
+      allow create: if isValidId(orderId)
+        && isValidOrder(incoming(), orderId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isStaff()
+          ) ||
+          (
+            incoming().status == 'Placed'
+            && incoming().cancellationStatus == 'None'
+            && incoming().isSample == false
+            && (
+              (isSignedIn() && incoming().customerUid == request.auth.uid && incoming().isGuest == false) ||
+              (!isSignedIn() && incoming().customerUid == '' && incoming().isGuest == true)
+            )
+          )
+        );
+
+      allow update: if isSignedIn()
+        && isValidId(orderId)
+        && isValidOrder(incoming(), orderId)
+        && incoming().id == existing().id
+        && incoming().orderRef == existing().orderRef
+        && incoming().customerUid == existing().customerUid
+        && incoming().isGuest == existing().isGuest
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            // Terminal State Lock
+            !(existing().status in ['Completed', 'Rejected', 'Cancelled'])
+            && (
+              // Action 1: Customer requests cancellation
+              (
+                existing().customerUid == request.auth.uid
+                && existing().status in ['Placed', 'Confirmed', 'Preparing']
+                && existing().cancellationStatus == 'None'
+                && incoming().cancellationStatus == 'Requested'
+                && incoming().status == existing().status
+                && incoming().diff(existing()).affectedKeys().hasOnly(['cancellationStatus', 'cancellationReason', 'updatedAt'])
+              ) ||
+              // Action 2: Staff confirms/rejects order or reviews cancellation
+              (
+                isStaff()
+                && incoming().subtotal == existing().subtotal
+                && incoming().charges == existing().charges
+                && incoming().total == existing().total
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'estimatedPrepMinutes', 'confirmedBy', 'confirmedAt', 'preparingAt', 'readyAt', 'completedAt', 'cancellationStatus', 'paymentStatus', 'updatedAt'])
+              ) ||
+              // Action 3: Kitchen advances confirmed orders ONLY (Confirmed -> Preparing -> Ready for Pickup -> Completed)
+              (
+                isKitchen()
+                && existing().status in ['Confirmed', 'Preparing', 'Ready for Pickup']
+                && incoming().status in ['Preparing', 'Ready for Pickup', 'Completed']
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'preparingAt', 'readyAt', 'completedAt', 'updatedAt'])
+              )
+            )
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(orderId);
+    }
+
+    // Order line items
+    match /orderItems/{itemId} {
+      allow get: if isValidId(itemId) && (isAnyOperationalStaff() || (isSignedIn() && resource.data.customerUid == request.auth.uid));
+      allow list: if isAnyOperationalStaff() || (isSignedIn() && resource.data.customerUid == request.auth.uid);
+
+      allow create: if isValidId(itemId)
+        && isValidOrderItem(incoming(), itemId)
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId))
+        && (
+          isStaff() ||
+          (isSignedIn() && incoming().customerUid == request.auth.uid) ||
+          (!isSignedIn() && incoming().customerUid == '')
+        );
+
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    // PII-free public order tracking (get by exact orderRef only, no list scraping)
+    match /orderTracking/{orderRefKey} {
+      allow get: if isValidOrderRef(orderRefKey);
+
+      allow create: if isValidOrderRef(orderRefKey)
+        && isValidOrderTracking(incoming(), orderRefKey)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId))
+        && (isStaff() || incoming().status == 'Placed');
+
+      allow update: if isSignedIn()
+        && isValidOrderRef(orderRefKey)
+        && isValidOrderTracking(incoming(), orderRefKey)
+        && incoming().orderRef == existing().orderRef
+        && incoming().orderId == existing().orderId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAnyOperationalStaff() ||
+          (
+            get(/databases/$(database)/documents/orders/$(existing().orderId)).data.customerUid == request.auth.uid
+            && incoming().status == existing().status
+            && incoming().cancellationStatus == 'Requested'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['cancellationStatus', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidOrderRef(orderRefKey);
+    }
+
+    // Restaurant tables (publicly readable config, Admin/Manager writable)
+    match /restaurantTables/{tableId} {
+      allow get: if isValidId(tableId);
+      allow list: if request.auth == null || request.auth != null;
+
+      allow create: if isManagerOrAdmin()
+        && isValidId(tableId)
+        && isValidTable(incoming(), tableId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isManagerOrAdmin()
+        && isValidId(tableId)
+        && isValidTable(incoming(), tableId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidId(tableId);
+    }
+
+    // Reservations (PII protected; atomic lock enforcement)
+    match /reservations/{resId} {
+      allow get: if isValidId(resId) && (isStaff() || (isSignedIn() && resource.data.customerUid == request.auth.uid));
+      allow list: if isStaff() || (isSignedIn() && resource.data.customerUid == request.auth.uid);
+
+      allow create: if isValidId(resId)
+        && isValidReservation(incoming(), resId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/restaurantTables/$(incoming().tableId))
+        && existsAfter(/databases/$(database)/documents/reservationLocks/$(incoming().tableId + '_' + incoming().date + '_' + incoming().timeSlot))
+        && (
+          isStaff() ||
+          (
+            incoming().status in ['Pending', 'Confirmed']
+            && incoming().isSample == false
+            && (
+              (isSignedIn() && incoming().customerUid == request.auth.uid && incoming().isGuest == false) ||
+              (!isSignedIn() && incoming().customerUid == '' && incoming().isGuest == true)
+            )
+          )
+        );
+
+      allow update: if isSignedIn()
+        && isValidId(resId)
+        && isValidReservation(incoming(), resId)
+        && incoming().id == existing().id
+        && incoming().reservationRef == existing().reservationRef
+        && incoming().customerUid == existing().customerUid
+        && incoming().isGuest == existing().isGuest
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            !(existing().status in ['Completed', 'Cancelled', 'No-Show'])
+            && (
+              // Staff can confirm, seat, complete, cancel, mark no-show, or reassign table
+              (
+                isStaff()
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'tableId', 'tableCode', 'date', 'timeSlot', 'timeLabel', 'partySize', 'specialRequests', 'updatedAt'])
+              ) ||
+              // Customer can modify party/requests or cancel their own eligible reservation
+              (
+                existing().customerUid == request.auth.uid
+                && incoming().tableId == existing().tableId
+                && incoming().tableCode == existing().tableCode
+                && incoming().status in [existing().status, 'Cancelled']
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'partySize', 'specialRequests', 'updatedAt'])
+              )
+            )
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(resId);
+    }
+
+    // Concurrency-safe PII-free table-slot locks
+    match /reservationLocks/{lockId} {
+      allow get: if isValidId(lockId);
+      allow list: if request.auth == null || request.auth != null;
+
+      allow create: if isValidId(lockId)
+        && isValidReservationLock(incoming(), lockId)
+        && incoming().status == 'Active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/reservations/$(incoming().reservationId));
+
+      allow update: if isValidId(lockId)
+        && isValidReservationLock(incoming(), lockId)
+        && incoming().id == existing().id
+        && incoming().tableId == existing().tableId
+        && incoming().date == existing().date
+        && incoming().blockSlot == existing().blockSlot
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Re-claiming a released lock for a new reservation
+          (existing().status == 'Released' && incoming().status == 'Active' && existsAfter(/databases/$(database)/documents/reservations/$(incoming().reservationId))) ||
+          // Releasing a lock by staff or owning customer
+          (isStaff() && incoming().status == 'Released' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (isSignedIn() && get(/databases/$(database)/documents/reservations/$(existing().reservationId)).data.customerUid == request.auth.uid && incoming().status == 'Released' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+
+      allow delete: if isAdmin() && isValidId(lockId);
+    }
+
+    // Payments (TEST_MODE only)
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && (isStaff() || (isSignedIn() && resource.data.customerUid == request.auth.uid));
+      allow list: if isStaff() || (isSignedIn() && resource.data.customerUid == request.auth.uid);
+
+      allow create: if isValidId(paymentId)
+        && isValidPayment(incoming(), paymentId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId))
+        && (
+          isStaff() ||
+          (isSignedIn() && incoming().customerUid == request.auth.uid) ||
+          (!isSignedIn() && incoming().customerUid == '')
+        );
+
+      allow update: if isStaff()
+        && isValidId(paymentId)
+        && isValidPayment(incoming(), paymentId)
+        && incoming().id == existing().id
+        && incoming().orderId == existing().orderId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(paymentId);
+    }
+
+    // Notifications
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && (isAnyOperationalStaff() || (isSignedIn() && resource.data.recipientUid == request.auth.uid));
+      allow list: if isAnyOperationalStaff() || (isSignedIn() && resource.data.recipientUid == request.auth.uid);
+
+      allow create: if isValidId(notifId)
+        && isValidNotification(incoming(), notifId)
+        && incoming().createdAt == request.time
+        && (
+          isAnyOperationalStaff() ||
+          (isSignedIn() && incoming().recipientRole in ['Staff', 'Kitchen', 'Admin'] && incoming().read == false) ||
+          (isSignedIn() && incoming().recipientUid == request.auth.uid && incoming().recipientRole == 'Customer' && incoming().read == false) ||
+          (!isSignedIn() && incoming().recipientUid == '' && incoming().recipientRole == 'Staff' && incoming().read == false)
+        );
+
+      allow update: if isSignedIn()
+        && isValidId(notifId)
+        && isValidNotification(incoming(), notifId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+        && (isAnyOperationalStaff() || existing().recipientUid == request.auth.uid);
+
+      allow delete: if isAdmin() && isValidId(notifId);
+    }
+
+    // Activity Logs (Append-Only Audit Trail)
+    match /activityLogs/{logId} {
+      allow get: if isValidId(logId) && isAnyOperationalStaff();
+      allow list: if isAnyOperationalStaff();
+
+      allow create: if isValidId(logId)
+        && isValidActivityLog(incoming(), logId)
+        && incoming().createdAt == request.time
+        && (
+          isAnyOperationalStaff() ||
+          (isSignedIn() && incoming().actorUid == request.auth.uid && incoming().actorRole == 'Customer') ||
+          (!isSignedIn() && incoming().actorUid == '' && incoming().actorRole == 'Guest')
+        );
+    }
+
+    // Restaurant Settings (Public config readable; Manager/Admin writable)
+    match /restaurantSettings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if request.auth == null || request.auth != null;
+
+      allow create, update: if isManagerOrAdmin()
+        && isValidId(settingId)
+        && isValidSettings(incoming())
+        && incoming().updatedAt == request.time;
+    }
+  }
+}
